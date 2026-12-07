@@ -42,6 +42,14 @@ public abstract class AbstractAntiSamyScanner {
     protected boolean isNofollowAnchors = false;
     protected boolean isValidateParamAsEmbed = false;
 
+    /*
+     * Elements whose content browsers read as raw text: there a comment is not
+     * a comment, and only the end tag of the element itself ends it.
+     */
+    private static final String[] rawTextElements = {
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"
+    };
+
     public abstract CleanResults scan(String html) throws ScanException;
 
     /* UnusedDeclaration TODO: Investigate */
@@ -65,6 +73,30 @@ public abstract class AbstractAntiSamyScanner {
 
     protected void addError(String errorKey, Object[] objs) {
         errorMessages.add(ErrorMessageUtil.getMessage(messages, errorKey, objs));
+    }
+
+    /*
+     * Tells whether a comment kept by the PRESERVE_COMMENTS directive can be
+     * written back as is. Browsers end a comment earlier than the HTML parser
+     * used here when its text starts with ">" or "->" or contains "--!>", and
+     * a comment that ends up inside a raw text element (textarea, noscript,
+     * xmp, ...) is read as text, where a closing tag of such an element ends
+     * it. Either way the rest of the comment would be parsed by the browser
+     * as markup that was never validated (mutation XSS), so such comments
+     * are removed.
+     */
+    static boolean isSafeToPreserveComment(String comment) {
+        if (comment.startsWith(">") || comment.startsWith("->")
+                || comment.contains("-->") || comment.contains("--!>")) {
+            return false;
+        }
+        String lowerCaseComment = comment.toLowerCase(Locale.ENGLISH);
+        for (String rawTextElement : rawTextElements) {
+            if (lowerCaseComment.contains("</" + rawTextElement)) {
+                return false;
+            }
+        }
+        return true;
     }
     
     
