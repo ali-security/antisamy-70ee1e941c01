@@ -1,0 +1,87 @@
+# Build and test OWASP AntiSamy on the sealed-libraries fork.
+# Upstream ships no GitHub Actions CI; this mirrors the README's "mvn package"
+# with the toolchain the 1.5.8 release manifest records (JDK 1.8, Maven 3.5.3).
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Surefire -Dtest selector; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MAVEN_VERSION: 3.5.3
+      # Maven 3.5.3 predates -ntp; silence the download progress via the transfer logger instead.
+      MVN_QUIET_DL: -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Cache Maven ${{ env.MAVEN_VERSION }}
+        id: maven-dist
+        uses: actions/cache@v4
+        with:
+          path: ~/apache-maven-${{ env.MAVEN_VERSION }}
+          key: apache-maven-${{ env.MAVEN_VERSION }}-${{ runner.os }}
+
+      - name: Install Maven ${{ env.MAVEN_VERSION }}
+        if: steps.maven-dist.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+            | tar -xz -C "$HOME"
+
+      - name: Put Maven on PATH
+        run: |
+          echo "$HOME/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Build and test
+        run: |
+          mvn -v
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            mvn -B $MVN_QUIET_DL package -Dtest='${{ inputs.test-filter }}' -DfailIfNoTests=false
+          else
+            mvn -B $MVN_QUIET_DL package
+          fi
+
+      - name: Test report
+        if: always()
+        run: |
+          echo "=== Per-class surefire results ==="
+          for f in target/surefire-reports/*.txt; do
+            [ -f "$f" ] && grep -h 'Tests run:' "$f" | sed "s|^|$(basename "$f" .txt): |"
+          done
+          echo "=== Skipped tests ==="
+          grep -l '<skipped' target/surefire-reports/TEST-*.xml 2>/dev/null \
+            | xargs -r grep -h -B1 '<skipped'
+          echo "=== Totals ==="
+          python3 - <<'EOF'
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0
+          for p in glob.glob("target/surefire-reports/TEST-*.xml"):
+              r = ET.parse(p).getroot()
+              t += int(r.get("tests", 0)); f += int(r.get("failures", 0))
+              e += int(r.get("errors", 0)); s += int(r.get("skipped", 0))
+          print(f"Tests run: {t}, Passed: {t - f - e - s}, Failures: {f}, Errors: {e}, Skipped: {s}")
+          EOF
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: antisamy-jar
+          path: |
+            target/antisamy-*.jar
+            !target/antisamy-*-sources.jar
+            !target/antisamy-*-javadoc.jar
+          if-no-files-found: error
